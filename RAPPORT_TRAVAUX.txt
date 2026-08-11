@@ -1,0 +1,598 @@
+================================================================================
+                    PROJET AGRI-AI - RAPPORT DE TRAVAUX
+================================================================================
+
+Date              : 11 août 2026
+Dossier de travail: C:\Users\KEVIN\Desktop\creditcard.csv\agri-ia\Agri-AI
+Dépôt Git         : https://github.com/mafogadivine-lang/Agri-AI (branche main)
+Application       : agri-ai/ (React 19 + Vite 8 + Tailwind CSS 4 + React Router 7)
+Périmètre         : FRONT-END UNIQUEMENT (aucun back-end, aucune base de données)
+
+
+================================================================================
+1. RESUME
+================================================================================
+
+Travaux réalisés au cours de cette session :
+
+  - Analyse du Modèle Conceptuel de Données (MCD) fourni
+  - Création de 5 nouvelles pages du tableau de bord
+  - Création d'un composant de barre latérale partagé
+  - Mise en place d'une couche d'accès aux données (services/api.js)
+    préparant le branchement du futur back-end
+  - Correction de 2 bugs préexistants dans la page Services
+  - Résolution d'un problème de rechargement automatique (serveurs en double)
+
+Etat final : le projet compile (npm run build : OK) et passe le linter
+(npx eslint src/pages src/components src/services : aucune erreur).
+
+
+================================================================================
+2. ANALYSE DU MCD (public/MCD_corrige.svg)
+================================================================================
+
+2.1 STRUCTURE RELEVEE
+---------------------
+
+8 entités, 7 associations, toutes binaires de type 0,n <-> 1,1.
+
+  UTILISATEUR   : id_user, nom, email, mot_de_passe, role
+  PARCELLE      : id_parcelle, nom, superficie, type_sol, localisation
+  CULTURE       : id_culture, nom, type_culture
+  PLANTATION    : id_plantation, date_semis, date_recolte_prevue,
+                  date_recolte_reelle, saison, statut
+  INTERVENTION  : id_intervention, type_intervention, date_intervention,
+                  quantite, unite
+  DIAGNOSTIC_IA : id_diagnostic, image_path, resultat, confiance,
+                  date_analyse, recommandation
+  METEO         : id_meteo, date_releve, temperature, pluviometrie, humidite
+  ALERTE        : id_alerte, type_alerte, message, niveau, date_creation, statut
+
+Associations (la clé étrangère se place toujours du côté 1,1) :
+
+  UTILISATEUR 0,n --POSSEDER--   1,1 PARCELLE
+  PARCELLE    0,n --MESURER--    1,1 METEO
+  PARCELLE    0,n --ACCUEILLIR-- 1,1 PLANTATION
+  CULTURE     0,n --CULTIVER--   1,1 PLANTATION
+  PLANTATION  0,n --SUBIR--      1,1 INTERVENTION
+  PLANTATION  0,n --ANALYSER--   1,1 DIAGNOSTIC_IA
+  PLANTATION  0,n --DECLENCHER-- 1,1 ALERTE
+
+2.2 POINTS FORTS
+----------------
+
+  - PLANTATION est une association réifiée entre PARCELLE et CULTURE.
+    C'est le bon choix : il permet de cultiver la même espèce sur la même
+    parcelle à plusieurs saisons tout en conservant l'historique.
+  - Modèle déjà quasi normalisé : aucune relation many-to-many, donc le
+    passage au MLD est direct (8 tables, 7 clés étrangères, aucune table
+    de jonction).
+
+2.3 REMARQUES ET LIMITES IDENTIFIEES
+------------------------------------
+
+  a) ALERTE en 1,1 vers PLANTATION : une alerte doit obligatoirement
+     appartenir à une plantation. Il devient impossible d'émettre une alerte
+     purement météo ou liée à une parcelle sans culture en cours, alors que
+     l'attribut type_alerte suggère plusieurs natures d'alertes.
+     => C'est la contrainte la plus gênante du modèle.
+
+  b) METEO rattachée à la PARCELLE en 1,1 : chaque relevé n'appartient qu'à
+     une seule parcelle. Si plusieurs parcelles sont au même endroit, le
+     relevé est dupliqué. Une entité ZONE/LOCALITE intermédiaire serait plus
+     juste. De plus, rien ne distingue un relevé constaté d'une prévision.
+
+  c) DIAGNOSTIC_IA en 1,1 vers PLANTATION : impossible d'analyser une photo
+     sans avoir créé une plantation au préalable. Par ailleurs, aucun lien
+     DIAGNOSTIC -> ALERTE n'existe, alors que "la maladie détectée génère
+     l'alerte" est probablement la règle métier centrale du projet.
+
+  d) L'attribut resultat de DIAGNOSTIC_IA est du texte libre : pas d'entité
+     MALADIE/RAVAGEUR de référence, donc pas de statistiques exploitables.
+
+  e) INTERVENTION possède quantite et unite mais aucun produit/intrant
+     associé, aucun coût, et n'indique pas qui a réalisé l'intervention.
+
+  f) CULTURE est très pauvre (nom + type_culture) alors que la durée du
+     cycle et les besoins en eau sont exactement les données dont l'IA a
+     besoin pour prédire une date de récolte ou déclencher une alerte.
+
+  g) mot_de_passe devrait stocker un hash, jamais le mot de passe en clair.
+
+2.4 ECARTS ENTRE LE MCD ET LE FRONT-END REALISE
+-----------------------------------------------
+
+Champs utilisés dans les pages mais absents du MCD (à arbitrer avant le
+développement du back-end) :
+
+  ALERTE      : titre  (sinon, à dériver de type_alerte côté front)
+  CULTURE     : duree_cycle, besoin_eau
+  UTILISATEUR : telephone, localisation
+  PREFERENCES : langue, unite de superficie, format de date, seuil
+                d'humidité, fréquence d'analyse, canaux de notification
+                => justifieraient une entité PREFERENCE liée en 1,1
+                   à UTILISATEUR
+
+
+================================================================================
+3. FICHIERS CREES
+================================================================================
+
+  src/pages/Alertes.jsx                        (page Centre d'alertes)
+  src/pages/Parametres.jsx                     (page Paramètres)
+  src/pages/Plantations.jsx                    (page Mes plantations)
+  src/pages/Parcelles.jsx                      (page Mes parcelles)
+  src/pages/Cultures.jsx                       (page Mes cultures)
+  src/components/layout/SidebarDashboard.jsx   (barre latérale partagée)
+  src/services/api.js                          (couche d'accès aux données)
+  src/services/donneesFictives.js              (données de démonstration)
+  RAPPORT_TRAVAUX.txt                          (le présent document)
+
+Remarque : les fichiers Alertes.jsx et Parcelles.jsx existaient déjà mais
+étaient vides (0 octet). Parametres.jsx, Plantations.jsx et Cultures.jsx
+sont entièrement nouveaux.
+
+
+================================================================================
+4. FICHIERS MODIFIES
+================================================================================
+
+  src/App.jsx
+      + import et route /alertes
+      + import et route /parametres
+      + import et route /plantations
+      + import et route /parcelles
+      + import et route /cultures
+
+  src/pages/Services.jsx
+      Correction de 2 bugs préexistants (voir section 8)
+
+
+================================================================================
+5. DETAIL DES PAGES CREEES
+================================================================================
+
+5.1 CENTRE D'ALERTES  ->  /alertes
+----------------------------------
+Basée sur l'entité ALERTE.
+
+  - 4 cartes de résumé : total, critiques, non lues, résolues
+  - Recherche plein texte (titre, message, parcelle)
+  - Filtres par statut  : toutes / nouvelles / lues / résolues
+  - Filtres par niveau  : critique / avertissement / information
+  - Liste des alertes avec :
+      * code couleur par niveau (rouge / jaune / vert)
+      * icône selon le type (maladie, météo, irrigation, récolte,
+        intervention)
+      * pastille rouge sur les alertes non lues
+      * opacité réduite sur les alertes résolues
+  - Actions : marquer comme lue, résoudre, supprimer,
+              et "Tout marquer comme lu" dans l'en-tête
+  - Etat de chargement et état vide gérés
+  - Le compteur d'alertes non lues est transmis à la barre latérale
+
+5.2 PARAMETRES  ->  /parametres
+-------------------------------
+Basée sur l'entité UTILISATEUR.
+
+Organisation en 4 onglets :
+
+  Onglet Profil
+      nom, email, téléphone, localisation, rôle (agriculteur / technicien /
+      administrateur), avatar généré à partir de l'initiale du nom,
+      plus une zone dangereuse pour la suppression du compte.
+
+  Onglet Sécurité
+      changement de mot de passe avec validation côté front :
+      champs obligatoires, minimum 8 caractères, correspondance des deux
+      saisies. Messages d'erreur affichés en rouge.
+
+  Onglet Notifications
+      canaux de réception (email / SMS / application) et activation par
+      type d'alerte (maladies, météo, irrigation, semis-récolte, résumé
+      hebdomadaire), via un composant Interrupteur réutilisable.
+
+  Onglet Préférences
+      langue, unité de superficie (ha / m2), format de date, fréquence
+      d'analyse automatique, et un curseur pour le seuil d'humidité
+      déclenchant les alertes d'irrigation.
+
+Un bandeau vert de confirmation s'affiche après chaque enregistrement,
+un bandeau rouge en cas d'échec.
+
+5.3 MES PLANTATIONS  ->  /plantations
+-------------------------------------
+Basée sur l'entité PLANTATION (le pivot du MCD).
+
+  - 4 cartes de résumé : en cours, planifiées, récoltées,
+    superficie cultivée en hectares (hors parcelles récoltées)
+  - Formulaire d'ajout dépliable : culture, parcelle, superficie, saison,
+    date de semis, date de récolte prévue
+      * validation : champs obligatoires, date de récolte postérieure au
+        semis
+      * le statut est déduit automatiquement : semis dans le futur =
+        "planifiée", sinon "en cours"
+      * les listes déroulantes culture et parcelle sont alimentées par les
+        mêmes sources que les pages Mes cultures et Mes parcelles
+  - Recherche (culture, parcelle, saison) et filtres par statut
+  - Cartes de plantation affichant :
+      * badge de statut coloré (vert / bleu / gris)
+      * barre d'avancement du cycle calculée à partir des dates réelles :
+        (aujourd'hui - date_semis) / (date_recolte_prevue - date_semis)
+      * compte à rebours "Récolte prévue dans N jour(s)" ou
+        "Récolte en retard de N jour(s)"
+      * les 3 dates du MCD, date_recolte_reelle affichée "—" si vide
+
+Note technique : les dates sont stockées au format ISO (2026-04-12) pour
+permettre le calcul et correspondre au format que renverra le back-end,
+mais affichées en JJ/MM/AAAA.
+
+5.4 MES PARCELLES  ->  /parcelles
+---------------------------------
+Basée sur l'entité PARCELLE.
+
+  - 4 cartes de résumé : nombre de parcelles, superficie totale,
+    parcelles cultivées, parcelles disponibles
+  - Formulaire d'ajout : nom, superficie, type de sol, localisation
+    (validation : champs obligatoires, superficie strictement positive)
+  - Recherche (nom, localisation) et filtre par type de sol
+    (argileux, sableux, limoneux, humifère, latéritique - chacun avec
+    sa couleur)
+  - Cartes affichant localisation, superficie, badge de type de sol,
+    cultures en cours ou mention "Parcelle disponible", et suppression
+
+5.5 MES CULTURES  ->  /cultures
+-------------------------------
+Basée sur l'entité CULTURE (référentiel des espèces).
+
+  - 4 cartes de résumé : cultures référencées, actuellement plantées,
+    nombre de familles, cycle moyen en jours
+  - Formulaire d'ajout : nom, type de culture, durée du cycle, besoin en eau
+    (validation : champs obligatoires, contrôle des doublons sur le nom,
+    durée strictement positive)
+  - Recherche et filtre par famille (céréale, tubercule, maraîchage,
+    légumineuse, culture de rente, fruitière)
+  - Cartes affichant la durée du cycle, le besoin en eau et le nombre de
+    plantations en cours
+
+DISTINCTION IMPORTANTE (conforme au MCD) :
+  CULTURE    = l'espèce en général (le maïs)
+  PARCELLE   = le terrain
+  PLANTATION = l'instance concrète reliant une culture à une parcelle
+               pour une saison donnée
+
+
+================================================================================
+6. COMPOSANT PARTAGE : SidebarDashboard.jsx
+================================================================================
+
+PROBLEME : la barre latérale était copiée à l'identique dans chaque page
+(environ 250 lignes par page). Ajouter une entrée de menu obligeait à
+modifier tous les fichiers.
+
+SOLUTION : extraction dans src/components/layout/SidebarDashboard.jsx
+
+  - Les liens sont déclarés dans un simple tableau en haut du fichier
+  - NavLink gère automatiquement le surlignage de la page active
+  - Le compteur d'alertes non lues se passe en propriété :
+        <SidebarDashboard nombreAlertes={nombreNouvelles} />
+
+Entrées du menu :
+    Tableau de bord   -> /dashboard
+    Mes parcelles     -> /parcelles
+    Mes cultures      -> /cultures
+    Mes plantations   -> /plantations
+    Alertes           -> /alertes
+    Paramètres        -> /parametres
+    Analyse d'image   -> bouton inactif (page non développée)
+    Historique        -> bouton inactif (page non développée)
+
+Ajouter une page au menu ne demande désormais qu'une ligne dans le tableau
+"liens" de ce fichier.
+
+
+================================================================================
+7. PREPARATION DU BRANCHEMENT DU BACK-END
+================================================================================
+
+7.1 PRINCIPE
+------------
+
+Aucune page ne contient plus de données en dur ni d'URL. Tout passe par
+src/services/api.js. Le jour où le back-end sera prêt, seules 2 lignes de
+ce fichier sont à modifier.
+
+7.2 FICHIER src/services/api.js
+-------------------------------
+
+En haut du fichier :
+
+    const URL_API   = import.meta.env.VITE_URL_API || "http://localhost:8000/api";
+    const MODE_MOCK = true;
+
+Chaque fonction suit exactement le même schéma :
+
+    // GET /parcelles
+    export async function listerParcelles() {
+        if (MODE_MOCK) {
+            return simuler(parcelles);      // données de démonstration
+        }
+        return requete("/parcelles");       // véritable appel HTTP
+    }
+
+La fonction requete() centralise fetch, les en-têtes JSON, la gestion des
+codes d'erreur HTTP et le décodage de la réponse.
+
+Un délai artificiel de 300 ms simule la latence réseau, ce qui permet de
+vérifier dès maintenant que les écrans de chargement fonctionnent.
+
+7.3 CONVENTION RETENUE : BACK-END EN PHP SANS FRAMEWORK
+-------------------------------------------------------
+
+Le back-end sera écrit en PHP nu (pas de Laravel ni d'autre framework).
+Les chemins d'api.js ont donc été adaptés à cette contrainte :
+
+  - un fichier PHP par ressource (parcelles.php, cultures.php, ...)
+  - chaque fichier examine $_SERVER["REQUEST_METHOD"] pour savoir quoi
+    faire :
+        GET    -> lister
+        POST   -> créer      (corps JSON à lire avec php://input)
+        PATCH  -> modifier   (identifiant transmis dans $_GET["id"])
+        DELETE -> supprimer  (identifiant transmis dans $_GET["id"])
+
+7.4 FONCTIONS DISPONIBLES ET FICHIERS PHP ATTENDUS
+--------------------------------------------------
+
+  PARCELLES
+    listerParcelles()               GET    parcelles.php
+    creerParcelle(donnees)          POST   parcelles.php
+    supprimerParcelle(id)           DELETE parcelles.php?id=...
+
+  CULTURES
+    listerCultures()                GET    cultures.php
+    creerCulture(donnees)           POST   cultures.php
+    supprimerCulture(id)            DELETE cultures.php?id=...
+
+  PLANTATIONS
+    listerPlantations()             GET    plantations.php
+    creerPlantation(donnees)        POST   plantations.php
+
+  ALERTES
+    listerAlertes()                 GET    alertes.php
+    modifierStatutAlerte(id,statut) PATCH  alertes.php?id=...
+    marquerAlertesLues()            PATCH  alertes.php?action=marquer-lues
+    supprimerAlerte(id)             DELETE alertes.php?id=...
+
+  UTILISATEUR
+    recupererProfil()               GET    profil.php
+    modifierProfil(donnees)         PUT    profil.php
+    modifierMotDePasse(donnees)     PUT    profil_mot_de_passe.php
+    recupererNotifications()        GET    profil_notifications.php
+    modifierNotifications(donnees)  PUT    profil_notifications.php
+    recupererPreferences()          GET    profil_preferences.php
+    modifierPreferences(donnees)    PUT    profil_preferences.php
+
+Soit 8 fichiers PHP à écrire au total.
+
+7.5 PROCEDURE DE BRANCHEMENT DU BACK-END
+----------------------------------------
+
+  Etape 1 : renseigner l'URL du back-end
+            soit directement dans URL_API,
+            soit en créant un fichier .env à la racine de agri-ai/ :
+                VITE_URL_API=http://localhost/agri-ai-api
+
+  Etape 2 : passer MODE_MOCK à false dans src/services/api.js
+
+  Etape 3 : créer les 8 fichiers PHP listés en 7.4
+
+  Etape 4 : supprimer src/services/donneesFictives.js (devenu inutile)
+
+AUCUNE MODIFICATION N'EST NECESSAIRE DANS LES PAGES.
+
+7.6 PIEGE A EVITER : LE CORS
+----------------------------
+
+Le front tourne sur http://localhost:5173 et le back sur un autre port ou
+un autre hôte (Apache/WAMP). Le navigateur bloquera donc tous les appels
+tant que PHP ne renverra pas les en-têtes d'autorisation. Chaque fichier
+PHP doit commencer par :
+
+    header("Access-Control-Allow-Origin: http://localhost:5173");
+    header("Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS");
+    header("Access-Control-Allow-Headers: Content-Type");
+    header("Content-Type: application/json; charset=utf-8");
+
+    // le navigateur envoie d'abord une requête OPTIONS : y répondre et sortir
+    if ($_SERVER["REQUEST_METHOD"] === "OPTIONS") {
+        http_response_code(204);
+        exit;
+    }
+
+Ce rappel figure également en commentaire en haut de src/services/api.js.
+
+Autres points d'attention côté PHP :
+  - lire le corps JSON avec :
+        $donnees = json_decode(file_get_contents("php://input"), true);
+  - hacher les mots de passe avec password_hash() et les vérifier avec
+    password_verify() : jamais de mot de passe en clair en base
+  - renvoyer exactement les noms de champs du MCD (id_parcelle,
+    id_culture, id_plantation, id_alerte), sinon une conversion sera à
+    ajouter dans api.js
+  - utiliser des requêtes préparées (PDO) pour éviter les injections SQL
+
+7.7 CE QUI A ETE ADAPTE DANS LES PAGES
+--------------------------------------
+
+  - Les données de démonstration ont été retirées des pages et regroupées
+    dans src/services/donneesFictives.js
+  - Chaque page charge ses données au montage via useEffect + async/await
+  - Chaque page possède un état de chargement ("Chargement des ... ")
+  - Chaque action (ajout, suppression, modification) attend la réponse du
+    service avant de mettre à jour l'affichage
+  - Chaque appel est encadré par try/catch, avec un message d'erreur
+    affiché à l'utilisateur en cas d'échec
+  - La page Mes plantations charge en parallèle (Promise.all) les
+    plantations, les parcelles et les cultures, afin que ses listes
+    déroulantes restent cohérentes avec les autres pages
+
+7.8 REMARQUE SUR LES IDENTIFIANTS
+---------------------------------
+
+Les noms de champs respectent le MCD : id_parcelle, id_culture,
+id_plantation, id_alerte. Le back-end doit renvoyer ces mêmes noms, sans
+quoi il faudra ajouter une conversion dans api.js (et uniquement là).
+
+
+================================================================================
+8. BUGS PREEXISTANTS CORRIGES
+================================================================================
+
+Fichier : src/pages/Services.jsx
+
+Ces deux bugs existaient avant cette session et provoquaient des erreurs
+dans la console du navigateur :
+
+    Ligne 17 (avant) : <p font-semibold uppercase  text-green-700 tracking-wider>
+    Ligne 17 (après) : <p className="font-semibold uppercase text-green-700 tracking-wider">
+
+    Ligne 29 (avant) : <section py-20>
+    Ligne 29 (après) : <section className="py-20">
+
+L'attribut className avait été oublié. React tentait donc de poser
+"font-semibold", "uppercase", "py-20"... comme de véritables attributs HTML,
+ce qui déclenchait le message :
+    Received `true` for a non-boolean attribute `font-semibold`
+et surtout aucun de ces styles n'était appliqué.
+
+DEUX AUTRES COQUILLES SIGNALEES MAIS NON CORRIGEES (en attente de votre
+accord) :
+
+    Ligne 20 : md:6xl    devrait être  md:text-6xl
+    Ligne 23 : max-auto   devrait être  mx-auto
+
+Ces deux classes Tailwind sont invalides et ne produisent aucun effet.
+
+
+================================================================================
+9. PROBLEME DE RECHARGEMENT AUTOMATIQUE (RESOLU)
+================================================================================
+
+SYMPTOME : les modifications n'apparaissaient pas automatiquement dans le
+navigateur.
+
+DIAGNOSTIC : deux serveurs de développement Vite tournaient simultanément
+sur le même projet.
+
+    Port 5173 - PID 5188 - démarré à 16:31:38
+    Port 5174 - PID 8240 - démarré à 16:32:30
+
+Le port 5173 étant déjà occupé, Vite avait basculé automatiquement sur
+5174. L'onglet du navigateur restait sur l'ancienne adresse, dont la
+connexion WebSocket (le canal utilisé par le Hot Module Replacement) était
+rompue. Sans ce canal, la page ne se rafraîchit plus du tout.
+
+CORRECTION : les deux serveurs ont été arrêtés, puis un serveur unique a été
+relancé. Il occupe désormais le port par défaut.
+
+    Adresse : http://localhost:5173
+
+RECOMMANDATION : ne jamais lancer "npm run dev" deux fois. Si le message
+"Port 5173 is in use, trying another one..." apparaît au démarrage, c'est
+qu'un serveur tourne déjà.
+
+
+================================================================================
+10. VERIFICATIONS EFFECTUEES
+================================================================================
+
+  npm run build
+      OK - 630 modules transformés, aucune erreur
+      dist/assets/index.css : 36,27 ko (7,10 ko gzip)
+      dist/assets/index.js  : 854,39 ko (222,17 ko gzip)
+
+  npx eslint src/pages src/components src/services
+      OK - aucune erreur
+
+  Serveur de développement
+      OK - aucune erreur au chargement des pages
+
+BUG ATTRAPE PAR LE LINTER PENDANT LA SESSION :
+Dans Parametres.jsx, les fonctions locales modifierProfil() et
+modifierMotDePasse() portaient le même nom que les fonctions importées
+depuis api.js et les masquaient. Les appels partaient donc dans le vide.
+Corrigé en renommant les imports (modifierProfilApi, modifierMotDePasseApi).
+
+AVERTISSEMENT NON BLOQUANT :
+Vite signale que le bundle JavaScript dépasse 500 ko. C'est normal à ce
+stade (react-icons et recharts sont volumineux). Si nécessaire, on pourra
+plus tard découper le code par route avec des imports dynamiques.
+
+ERREURS ESLINT RESTANTES (préexistantes, non corrigées) :
+    src/App.jsx ligne 4 : 'ServicesSection' importé mais jamais utilisé
+    src/App.jsx ligne 8 : 'Footer' importé mais jamais utilisé
+Ces deux imports n'ont pas été touchés car ils sont peut-être destinés à
+être utilisés prochainement.
+
+
+================================================================================
+11. ETAT DU PROJET
+================================================================================
+
+PAGES TERMINEES
+    /                 Accueil          (existait déjà)
+    /services         Services         (existait déjà, 2 bugs corrigés)
+    /a-propos         A propos         (existait déjà)
+    /contact          Contact          (existait déjà)
+    /connexion        Connexion        (existait déjà)
+    /inscription      Inscription      (existait déjà)
+    /dashboard        Tableau de bord  (existait déjà)
+    /alertes          Centre d'alertes    NOUVEAU
+    /parametres       Paramètres          NOUVEAU
+    /plantations      Mes plantations     NOUVEAU
+    /parcelles        Mes parcelles       NOUVEAU
+    /cultures         Mes cultures        NOUVEAU
+
+PAGES ENCORE VIDES (fichiers de 0 octet)
+    src/pages/DiagnosticIA.jsx      (entité DIAGNOSTIC_IA)
+    src/pages/SuiviCultures.jsx     (doublon probable avec Plantations)
+
+ENTITES DU MCD SANS INTERFACE
+    INTERVENTION    (aucune page ne permet de saisir arrosage, engrais,
+                     traitement...)
+    METEO           (aucune page n'affiche les relevés météo)
+    DIAGNOSTIC_IA   (page prévue mais vide)
+
+
+================================================================================
+12. POINTS RESTANT A TRAITER
+================================================================================
+
+  1) Le tableau de bord (src/pages/Dashboard.jsx) conserve son ancienne
+     barre latérale, dont les entrées sont de simples boutons sans
+     navigation. Il faudrait y remplacer le bloc <aside> par
+     <SidebarDashboard /> pour que la navigation fonctionne depuis le
+     tableau de bord. C'est désormais une modification de quelques lignes.
+
+  2) Le tableau de bord contient encore ses propres données de
+     démonstration (alertesActives, rendementParcelle, etc.). Elles
+     pourraient rejoindre services/donneesFictives.js pour rester
+     cohérentes avec le reste de l'application.
+
+  3) Les deux coquilles Tailwind de Services.jsx (section 8) restent à
+     corriger.
+
+  4) Les pages DiagnosticIA et SuiviCultures sont toujours vides. Il faut
+     décider si SuiviCultures fait doublon avec Mes plantations, auquel cas
+     le fichier peut être supprimé.
+
+  5) Arbitrer les écarts entre le MCD et le front-end listés en 2.4, avant
+     de créer la base de données.
+
+  6) Les modifications ne sont pas encore validées dans Git. Etat actuel :
+     un seul commit sur la branche main (b1040cf "ajoute dossier agri-ai").
+
+
+================================================================================
+                              FIN DU RAPPORT
+================================================================================

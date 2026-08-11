@@ -14,7 +14,7 @@ function Services() {
     <main className="bg-white">
       <section className="bg-green-50 py-20">
         <div className="max-w-7xl mx-auto px-6 text-center ">
-          <p font-semibold uppercase  text-green-700 tracking-wider>
+          <p className="font-semibold uppercase text-green-700 tracking-wider">
             Nos Services
           </p>
           <h1 className="text-4xl md:6xl font-bold text-green-900 mt-4">
@@ -26,7 +26,7 @@ function Services() {
           </p>
         </div>
       </section>
-      <section py-20>
+      <section className="py-20">
         <div className="max-w-5xl mx-auto text-center px-6">
           <h2 className="font-semibold text-green-800 text-3xl md:text-4xl ">
             Une plateforme pensée pour les besoins de l'agriculteur
